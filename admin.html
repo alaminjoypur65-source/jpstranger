@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>JPStranger Admin</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}[hidden]{display:none!important}
+body{background:#020B09;color:#fff;font:15px/1.5 system-ui,sans-serif;padding:20px;max-width:1000px;margin:0 auto}
+h1{font-size:22px;margin-bottom:18px}h1 span{color:#00F05A}h2{font-size:17px;margin:26px 0 10px;color:#00F05A}
+.card{background:#061713;border:1px solid rgba(0,240,90,.16);border-radius:16px;padding:16px;margin-bottom:10px;overflow-wrap:anywhere}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}.grid b{display:block;font-size:28px;color:#00F05A}
+small{color:#A7B5AE}
+input,select{background:#03100c;border:1px solid rgba(0,240,90,.2);color:#fff;border-radius:10px;padding:10px;font-size:16px;width:100%;margin-bottom:8px}
+button{background:#061713;color:#fff;border:1px solid rgba(0,240,90,.35);border-radius:99px;padding:8px 14px;cursor:pointer;margin:6px 6px 0 0}
+button.p{background:#00F05A;color:#012a10;font-weight:700}
+pre{white-space:pre-wrap;font:13px/1.5 ui-monospace,monospace;background:#03100c;padding:10px;border-radius:10px;margin-top:8px;max-height:240px;overflow:auto}
+</style>
+</head>
+<body>
+<h1>JP<span>Stranger</span> Admin</h1>
+<form id="login" class="card" style="max-width:360px">
+ <input name="email" type="email" placeholder="Admin email" required autocomplete="username">
+ <input name="password" type="password" placeholder="Password" required autocomplete="current-password">
+ <button class="p">Sign in</button>
+</form>
+<p id="msg" role="alert" style="color:#ffd77a"></p>
+<div id="dash" hidden>
+ <button id="refresh">Refresh</button><button id="out">Sign out</button>
+ <h2>Live</h2><div class="grid" id="stats"></div>
+ <h2>Open reports</h2><div id="reports"></div>
+ <h2>Active rooms</h2><div id="rooms"></div>
+ <h2>Banned sessions</h2><div id="banned"></div>
+ <h2>Blocked words (messages containing these are rejected)</h2>
+ <form id="wordForm"><input name="word" placeholder="Add a word or phrase (min 3 letters)" minlength="3" required><button class="p">Add</button></form>
+ <div id="words"></div>
+ <h2>Contact messages</h2><div id="contacts"></div>
+</div>
+<script src="config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+(function(){
+'use strict';
+var C=window.JPS_CONFIG||{}, $=function(i){return document.getElementById(i)};
+if(!(C.SUPABASE_URL&&C.SUPABASE_ANON_KEY&&window.supabase)){ $('msg').textContent='Set SUPABASE_URL and SUPABASE_ANON_KEY in config.js first.'; $('login').hidden=true; return; }
+var db=window.supabase.createClient(C.SUPABASE_URL,C.SUPABASE_ANON_KEY,{auth:{storageKey:'jps-admin-auth'}}), timer;
+function el(t,c,x){var e=document.createElement(t); if(c)e.className=c; if(x!=null)e.textContent=x; return e;}
+function btn(label,fn,cls){var b=el('button',cls,label); b.onclick=fn; return b;}
+async function call(n,a){var r=await db.rpc(n,a); if(r.error) throw r.error; return r.data;}
+async function act(n,a){ try{ await call(n,a); await load(); }catch(e){ $('msg').textContent=e.message; } }
+function fill(id,items,make){ var box=$(id); box.replaceChildren.apply(box, items.length?items.map(make):[el('small',null,'Nothing here.')]); }
+function when(t){return new Date(t).toLocaleString();}
+async function load(){
+  var d;
+  try{ d=await call('admin_overview'); }
+  catch(e){
+    if(e.code==='42501'){ await db.auth.signOut(); show(false); $('msg').textContent='This account is not an admin.'; }
+    else $('msg').textContent='Could not load: '+e.message;
+    return false;
+  }
+  show(true); $('msg').textContent='';
+  var s=d.stats, L=[['Active connections',s.connections],['Waiting users',s.waiting],['Active rooms',s.rooms],['Open reports',s.open_reports],['Total blocks',s.blocks],['Blocks (24h)',s.blocks_24h],['Banned now',s.banned]];
+  fill('stats',L,function(x){var c=el('div','card'); c.append(el('b',null,x[1]),el('small',null,x[0])); return c;});
+  var open=[].map.call(document.querySelectorAll('#reports details[open]'),function(n){return n.dataset.id});
+  fill('reports',d.reports,function(r){
+    var c=el('div','card'); c.append(el('strong',null,'#'+r.id+' · '+r.reason), el('br'), el('small',null,when(r.created_at)+' · reported '+r.reported_id.slice(0,8)));
+    if(r.details) c.append(el('p',null,r.details));
+    var det=el('details'); det.dataset.id=r.id; det.open=open.indexOf(String(r.id))>-1;
+    det.append(el('summary',null,'Transcript ('+r.transcript.length+')'), el('pre',null,r.transcript.map(function(m){return m.from+': '+m.body}).join('\n')));
+    c.append(det, btn('Ban 1 hour',function(){act('admin_resolve',{p_report:r.id,p_ban_minutes:60})}),
+      btn('Ban 24 hours',function(){act('admin_resolve',{p_report:r.id,p_ban_minutes:1440})},'p'),
+      btn('Ban 30 days',function(){ if(confirm('Ban for 30 days?')) act('admin_resolve',{p_report:r.id,p_ban_minutes:43200})}),
+      btn('Dismiss',function(){act('admin_resolve',{p_report:r.id,p_ban_minutes:0})}));
+    return c;
+  });
+  fill('rooms',d.rooms,function(r){var c=el('div','card'); c.append(el('small',null,'Room '+r.id.slice(0,8)+' · since '+when(r.created_at)+' '), btn('End chat',function(){act('admin_end_room',{p_room:r.id})})); return c;});
+  fill('banned',d.banned,function(u){var c=el('div','card'); c.append(el('small',null,u.user_id.slice(0,8)+' until '+when(u.banned_until)+' '), btn('Unban',function(){act('admin_unban',{p_user:u.user_id})})); return c;});
+  fill('words',d.words,function(w){return btn(w+'  ✕',function(){act('admin_word',{p_word:w,p_add:false})});});
+  fill('contacts',d.contacts,function(m){var c=el('div','card'); c.append(el('strong',null,m.name+' · '+m.email), el('br'), el('small',null,when(m.created_at)), el('p',null,m.body)); return c;});
+  return true;
+}
+function show(on){ $('dash').hidden=!on; $('login').hidden=on; clearInterval(timer); if(on) timer=setInterval(function(){ if(!document.hidden) load(); },10000); }
+$('login').onsubmit=async function(e){
+  e.preventDefault(); $('msg').textContent='';
+  var cred={email:this.elements.email.value,password:this.elements.password.value};
+  if(C.TURNSTILE_SITE_KEY){
+    if(!captcha){ $('msg').textContent='Complete the bot check first.'; return; }
+    cred.options={captchaToken:captcha};
+  }
+  var r=await db.auth.signInWithPassword(cred);
+  if(captcha){ captcha=null; window.turnstile.reset(); }
+  if(r.error){ $('msg').textContent=r.error.message; return; }
+  this.reset(); load();
+};
+var captcha=null;
+if(C.TURNSTILE_SITE_KEY){
+  var box=el('div'), sc=el('script'); $('login').insertBefore(box,$('login').querySelector('button'));
+  sc.src='https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+  sc.onload=function(){ window.turnstile.render(box,{sitekey:C.TURNSTILE_SITE_KEY,theme:'dark',callback:function(t){captcha=t}}); };
+  document.head.append(sc);
+}
+$('wordForm').onsubmit=function(e){ e.preventDefault(); act('admin_word',{p_word:this.elements.word.value,p_add:true}); this.reset(); };
+$('refresh').onclick=load;
+$('out').onclick=async function(){ await db.auth.signOut(); show(false); };
+db.auth.getSession().then(function(r){ if(r.data.session) load(); });
+})();
+</script>
+</body>
+</html>
